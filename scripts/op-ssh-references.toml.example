@@ -32,10 +32,11 @@
 #
 # Order matters only for how failures are reported; keys load top to bottom.
 
-# The GitHub signing/SSH identity. The reference and the fingerprint are public
-# data (the fingerprint is also in ~/.ssh/allowed_signers and
-# `git config user.signingkey`); reading it still requires the service-account
-# token.
+# The GitHub signing/SSH identity. Neither the reference nor the fingerprint is
+# secret — the fingerprint also appears in ~/.ssh/allowed_signers and in
+# `git config user.signingkey` — but reading the item still requires the
+# service-account token. The fingerprint below is a placeholder: replace it
+# with your own key's real fingerprint, exactly as `ssh-add -l` prints it.
 [[keys]]
 name = "github"
 ref = "op://Vault/github/private key?ssh-format=openssh"
