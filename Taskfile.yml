@@ -4,6 +4,7 @@ version: '3'
 #
 #   task doctor      # is this machine ready?
 #   task install     # copy the loader and the systemd units, create references.toml
+#   task enable      # enable and start the agent and the self-heal timer
 #   task load        # load the referenced keys now
 #   task status      # what the agent currently holds
 #   task uninstall   # remove the units and the loader
@@ -30,6 +31,7 @@ tasks:
           case "$1" in
             ok)   printf '  [ok]   %s\n' "$2" ;;
             skip) printf '  [skip] %s\n' "$2" ;;
+            note) printf '  [note] %s\n' "$2" ;;
             *)    printf '  [FAIL] %s\n' "$2"
                   failures=$((failures + 1)) ;;
           esac
@@ -76,20 +78,26 @@ tasks:
         fi
 
         if [ "$parsed" = "1" ]; then
-          if python3 -c '
+          if missing_format="$(python3 -c '
         import sys, tomllib
         document = tomllib.load(open(sys.argv[1], "rb"))
-        bad = [entry for entry in document.get("keys", []) if not (isinstance(entry.get("ref"), str) and entry["ref"].startswith("op://") and "ssh-format=openssh" in entry["ref"])]
-        for entry in bad:
-            print("  offending ref: %s" % entry.get("ref", "<missing>"), file=sys.stderr)
-        sys.exit(1 if bad else 0)
-        ' "$references"; then
-            report ok "every keys[].ref is an op:// URL with ssh-format=openssh"
+        refs = [entry.get("ref", "") for entry in document.get("keys", [])]
+        bad = [ref for ref in refs if not (isinstance(ref, str) and ref.startswith("op://"))]
+        for ref in bad:
+            print("  offending ref: %s" % (ref or "<missing>"), file=sys.stderr)
+        if bad:
+            sys.exit(1)
+        print(len([ref for ref in refs if "ssh-format=" not in ref]))
+        ' "$references")"; then
+            report ok "every keys[].ref is an op:// URL"
+            if [ "${missing_format:-0}" -gt 0 ]; then
+              report note "${missing_format} ref(s) without ssh-format — the loader appends ssh-format=openssh at load time"
+            fi
           else
-            report fail "at least one keys[].ref is not an op:// URL with ssh-format=openssh"
+            report fail "at least one keys[].ref is not an op:// URL"
           fi
         else
-          report skip "every keys[].ref is an op:// URL with ssh-format=openssh"
+          report skip "every keys[].ref is an op:// URL"
         fi
 
         if [ "$failures" -gt 0 ]; then
@@ -108,7 +116,7 @@ tasks:
       - chmod 644 "$HOME/.config/op-ssh/references.toml"
       - |
         printf 'created ~/.config/op-ssh/references.toml\n'
-        printf 'Edit it now — one [[keys]] table per identity, every ref ending in ?ssh-format=openssh\n'
+        printf 'Edit it now — one [[keys]] table per identity, every ref an op:// URL\n'
 
   install:
     desc: Install the loader and the systemd units, and create the references file
@@ -120,7 +128,19 @@ tasks:
       - systemctl --user daemon-reload
       - |
         printf 'installed ~/.local/bin/op-ssh-load and three units in ~/.config/systemd/user\n'
-        printf 'Next — systemctl --user enable --now ssh-agent.service op-ssh-ensure.timer\n'
+        printf 'Next — task enable\n'
+
+  enable:
+    desc: Enable and start the agent and the self-heal timer
+    preconditions:
+      - sh: test -x "$HOME/.local/bin/op-ssh-load"
+        msg: "op-ssh-load is not installed — run 'task install' first"
+      - sh: test -f "$HOME/.config/systemd/user/ssh-agent.service"
+        msg: "ssh-agent.service is not installed — run 'task install' first"
+      - sh: test -f "$HOME/.config/systemd/user/op-ssh-ensure.timer"
+        msg: "op-ssh-ensure.timer is not installed — run 'task install' first"
+    cmds:
+      - systemctl --user enable --now ssh-agent.service op-ssh-ensure.timer
 
   load:
     desc: Load every referenced key into the agent now, in the foreground

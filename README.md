@@ -7,11 +7,12 @@ One loader script, a references file that says which keys you want, three
 systemd units, and a Taskfile that reproduces the whole setup on a new box.
 
 ```
-~/.config/op-ssh/references.toml   which keys, by op:// reference
-~/.config/op/sa-token              service-account token, mode 0600
-~/.local/bin/op-ssh-load           the loader
-ssh-agent.service                  the agent; refilled on every (re)start
-op-ssh-ensure.timer                self-heal, five minutes after boot and every five minutes after that
+~/.config/op-ssh/references.toml     which keys, by op:// reference
+~/.config/op/sa-token                service-account token, mode 0600
+~/.local/bin/op-ssh-load             the loader
+~/.config/systemd/user/
+  ssh-agent.service                  the agent; refilled on every (re)start
+  op-ssh-ensure.timer                self-heal: 45s after boot, then every 5 minutes
 ```
 
 ## Why this exists
@@ -36,7 +37,7 @@ private key on disk to steal, and no on-disk key to keep in sync.
 | **Auth** | A 1Password *service account* token in `OP_SERVICE_ACCOUNT_TOKEN`, read from `~/.config/op/sa-token` when the environment does not carry one |
 | **Transport** | `op read` → stdout → `ssh-add -`. The key travels through a pipe into agent memory; it never touches a file |
 | **References** | `~/.config/op-ssh/references.toml`, an array of `[[keys]]` tables: `name`, `ref`, optional `fingerprint`, optional `ttl` |
-| **Format** | TOML, parsed with the Python stdlib `tomllib`. Every ref must be an `op://` item ending in `?ssh-format=openssh` |
+| **Format** | TOML, parsed with the Python stdlib `tomllib`. Every ref must be an `op://` item; the loader appends `?ssh-format=openssh` when the ref does not carry it |
 | **Integrity** | Optional per-key `fingerprint`, checked against `ssh-add -l` after the key is added |
 | **Idempotence** | The loader skips any key whose fingerprint the agent already lists — no `op` call at all — and the agent dedupes a key added twice |
 | **Lifetime** | Agent memory only. Optional `ttl` per key via `ssh-add -t`, so a key can expire from the agent |
@@ -67,6 +68,7 @@ cd op-ssh
 
 task doctor        # see what is missing before you start
 task install       # copies the loader + units, daemon-reloads, and runs task init
+task enable        # enable and start the agent and the self-heal timer
 $EDITOR ~/.config/op-ssh/references.toml
 task doctor        # every check should now pass
 task load          # load the keys now, in the foreground
@@ -96,9 +98,10 @@ clobbers your key list.
 | Task | What it does |
 | --- | --- |
 | `task` | List the tasks |
-| `task doctor` | Check the tools, the token file and its mode, the references file, and every ref's format. Exits non-zero on any failure |
+| `task doctor` | Check the tools, the token file and its mode, and the references file. Every ref must be an `op://` URL; a missing `ssh-format` is reported, then appended by the loader. Exits non-zero on any failure |
 | `task init` | Create `~/.config/op-ssh/references.toml` from the example (skipped when it exists) |
 | `task install` | Install the loader (0755) and the three units, `daemon-reload`, and run `init` |
+| `task enable` | Enable and start `ssh-agent.service` and `op-ssh-ensure.timer` |
 | `task load` | Run the loader once in the foreground |
 | `task status` | `systemctl --user status` for the agent and the timer, plus `ssh-add -l` |
 | `task uninstall` | Disable the timer, remove the units and the loader, `daemon-reload`. Keeps `references.toml` and the token |
@@ -117,8 +120,11 @@ name = "vps"
 ref = "op://VAULT/ITEM/private key?ssh-format=openssh"
 ```
 
-- **Every ref must end in `?ssh-format=openssh`.** Without it 1Password returns
-  the item's own representation, which `ssh-add` cannot parse.
+- **Every ref must be an `op://` item.** You do not have to write
+  `ssh-format=openssh` yourself: the loader appends `?ssh-format=openssh` to a
+  ref with no query string and `&ssh-format=openssh` to one that already has a
+  query, and leaves an explicit `ssh-format=` value alone. Without it 1Password
+  returns the item's own representation, which `ssh-add` cannot parse.
 - **`fingerprint` is what makes the loader cheap.** When the agent already lists
   that fingerprint the loader skips the key without calling `op`, which is what
   makes it safe to run on every shell start. Leave it out and the loader trusts
@@ -147,41 +153,15 @@ ref = "op://VAULT/ITEM/private key?ssh-format=openssh"
 - Nothing in this repository is a secret. The only `op://` path committed is the
   GitHub example above, and the fingerprint is public key material.
 
-## What this replaces
-
-This absorbs the earlier single-purpose `gh-ssh-load` script and the
-`gh-ssh-ensure.service` / `gh-ssh-ensure.timer` pair it shipped with. They are
-**absorbed, not shimmed**: there is no compatibility wrapper, and nothing here
-reads the old configuration.
-
-What changed by absorbing them:
-
-- the hardcoded GitHub `op://` ref, the hardcoded fingerprint and the
-  `GH_SSH_KEY_TTL` environment variable became data in `references.toml`;
-- one key became `N` keys, loaded in order, each optionally pinned to a
-  fingerprint and a TTL;
-- `gh-ssh-ensure.*` became `op-ssh-ensure.*` — same shape, new name, now driving
-  the multi-key loader.
-
-On a machine that already has the old units, install this, disable the old
-timer, and remove `~/.local/bin/gh-ssh-load`:
-
-```sh
-systemctl --user disable --now gh-ssh-ensure.timer
-rm -f ~/.config/systemd/user/gh-ssh-ensure.service \
-      ~/.config/systemd/user/gh-ssh-ensure.timer \
-      ~/.local/bin/gh-ssh-load
-systemctl --user daemon-reload
-```
-
 ## Layout
 
-```
-Taskfile.yml                        install / doctor / init / load / status / uninstall
-scripts/op-ssh-load                 the loader (bash; keys never touch disk)
-scripts/op-ssh-references.toml.example   documented template
-systemd/ssh-agent.service           local agent, refilled from 1Password on start
-systemd/op-ssh-ensure.service       oneshot "make sure the keys are loaded"
-systemd/op-ssh-ensure.timer         boots +5 min and every 5 min after that
-docs/design.md                      why it is built this way
-```
+| Path | Purpose |
+| --- | --- |
+| `Taskfile.yml` | Every operation: `doctor`, `init`, `install`, `enable`, `load`, `status`, `uninstall` |
+| `README.md` | This file: what the loader is for, how it works, how to install it |
+| `docs/design.md` | The design decisions behind the loader, the agent unit and the timer |
+| `scripts/op-ssh-load` | The loader: parse the refs, `op read` each key, pipe it into `ssh-add -` |
+| `scripts/op-ssh-references.toml.example` | Documented template for `~/.config/op-ssh/references.toml` |
+| `systemd/ssh-agent.service` | The user-level agent, refilled by the loader on every (re)start |
+| `systemd/op-ssh-ensure.service` | One-shot "make sure the keys are loaded", run by the timer |
+| `systemd/op-ssh-ensure.timer` | Fires the ensure service 45 s after boot, then every 5 minutes |

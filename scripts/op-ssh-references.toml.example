@@ -2,9 +2,12 @@
 #
 # Copy to ~/.config/op-ssh/references.toml (or run `task init`) and edit.
 #
-# Every `ref` MUST be an `op://` item reference that ends in
-# `?ssh-format=openssh`. Without that query parameter 1Password returns the
-# item's own JSON/notes representation, which `ssh-add` cannot parse.
+# Every `ref` MUST be an `op://` item reference. Writing `ssh-format=openssh`
+# is optional: the loader appends `?ssh-format=openssh` to a ref with no query
+# string and `&ssh-format=openssh` to one that already has a query, and leaves
+# an explicit `ssh-format=` value alone. Without that parameter 1Password
+# returns the item's own JSON/notes representation, which `ssh-add` cannot
+# parse.
 #
 # Fields, per [[keys]] table:
 #
@@ -13,8 +16,9 @@
 #                          ("github", "vps-frankfurt"). The SSH comment on the
 #                          key comes from the key material itself, not from
 #                          here, and never from the 1Password item's notes.
-#   ref          required  The op:// item reference, ending in
-#                          ?ssh-format=openssh.
+#   ref          required  The op:// item reference. `ssh-format=openssh` is
+#                          appended at load time when it is missing; the
+#                          examples below write it out anyway.
 #   fingerprint  optional  The public key fingerprint, exactly as
 #                          `ssh-add -l` prints it. When set, a key whose
 #                          fingerprint is already in the agent is skipped

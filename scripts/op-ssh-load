@@ -140,6 +140,14 @@ for position, entry in enumerate(entries, start=1):
     if not fields["ref"].startswith("op://"):
         sys.exit("%s: keys[%d].ref must be an op:// URL" % (path, position))
 
+    # A ref may be written with or without the format parameter. 1Password
+    # returns the item's own representation unless the read asks for OpenSSH
+    # format, which `ssh-add` cannot parse, so add the parameter here — with `&`
+    # when the ref already carries a query, `?` when it does not — and leave an
+    # explicit ssh-format=<other> untouched.
+    if "ssh-format=" not in fields["ref"]:
+        fields["ref"] += ("&" if "?" in fields["ref"] else "?") + "ssh-format=openssh"
+
     sys.stdout.write("\t".join(fields[field] for field in ("name", "ref", "fingerprint", "ttl")) + "\n")
 PYTHON
 }
