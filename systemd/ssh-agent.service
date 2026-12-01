@@ -1,0 +1,42 @@
+# ~/.config/systemd/user/ssh-agent.service
+#
+# A user-level ssh-agent that holds keys fetched from 1Password, so git and ssh
+# never wait on a 1Password desktop prompt. These keys are memory-only: a fresh
+# agent starts empty, hence the ExecStartPost refill.
+#
+# If this file shadows a distro unit of the same name, that is intentional — the
+# distro unit typically only launches an agent for graphical sessions.
+
+[Unit]
+Description=OpenSSH agent (local; keys loaded from 1Password)
+Documentation=man:ssh-agent(1) https://github.com/raphaelbahat/op-ssh
+
+[Service]
+Type=simple
+UMask=0077
+
+# The systemd user manager does not read your shell rc files, so PATH is set
+# explicitly. Ubuntu's 1Password CLI installs to /usr/bin. If `op` lives
+# somewhere else (Homebrew, ~/.local/bin, asdf, ...), add a drop-in instead of
+# editing this file:
+#   ~/.config/systemd/user/ssh-agent.service.d/path.conf
+#   [Service]
+#   Environment=PATH=%h/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=SSH_AUTH_SOCK=%t/ssh-agent.socket
+
+# A stale socket from a killed agent would make ssh-agent fail to bind.
+ExecStartPre=-/usr/bin/rm -f %t/ssh-agent.socket
+ExecStart=/usr/bin/ssh-agent -D -a %t/ssh-agent.socket
+
+# Refill every key on each agent (re)start. The leading '-' is deliberate: a
+# failed key load (no network, expired service account) must not take the agent
+# down. op-ssh-ensure.timer retries every five minutes. op-ssh-load waits for
+# the socket itself, so no shell wait loop is needed here.
+ExecStartPost=-%h/.local/bin/op-ssh-load
+
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

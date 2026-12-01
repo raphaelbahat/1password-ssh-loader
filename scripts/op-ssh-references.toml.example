@@ -1,0 +1,47 @@
+# op-ssh references — one [[keys]] table per identity to load into the agent.
+#
+# Copy to ~/.config/op-ssh/references.toml (or run `task init`) and edit.
+#
+# Every `ref` MUST be an `op://` item reference that ends in
+# `?ssh-format=openssh`. Without that query parameter 1Password returns the
+# item's own JSON/notes representation, which `ssh-add` cannot parse.
+#
+# Fields, per [[keys]] table:
+#
+#   name         required  A label you choose. It is the only per-key identity
+#                          the loader prints, so make it recognisable
+#                          ("github", "vps-frankfurt"). The SSH comment on the
+#                          key comes from the key material itself, not from
+#                          here, and never from the 1Password item's notes.
+#   ref          required  The op:// item reference, ending in
+#                          ?ssh-format=openssh.
+#   fingerprint  optional  The public key fingerprint, exactly as
+#                          `ssh-add -l` prints it. When set, a key whose
+#                          fingerprint is already in the agent is skipped
+#                          without any 1Password call (this is what makes the
+#                          loader cheap enough to run on every shell start),
+#                          and the agent is re-checked after loading. Leave it
+#                          out and the loader trusts `ssh-add` instead.
+#   ttl          optional  Passed to `ssh-add -t`, so the key expires from the
+#                          agent after that time (e.g. "30m", "8h", "1d").
+#                          Omit for "keeps until the agent stops".
+#
+# Order matters only for how failures are reported; keys load top to bottom.
+
+# The GitHub signing/SSH identity. The reference and the fingerprint are public
+# data (the fingerprint is also in ~/.ssh/allowed_signers and
+# `git config user.signingkey`); reading it still requires the service-account
+# token.
+[[keys]]
+name = "github"
+ref = "op://Development/GitHub Key/private key?ssh-format=openssh"
+fingerprint = "SHA256:ZDpO1Tjel2QJcmewlLzZfRKVrKJYz7n+JkdIDiyu8QY"
+# ttl = "12h"
+
+# Placeholder for a per-machine key. Replace VAULT and ITEM with your own, and
+# prefer a short ttl for keys that only need to exist while you are working.
+[[keys]]
+name = "vps"
+ref = "op://VAULT/ITEM/private key?ssh-format=openssh"
+# fingerprint = "SHA256:..."
+# ttl = "4h"

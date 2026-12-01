@@ -1,0 +1,18 @@
+# ~/.config/systemd/user/op-ssh-ensure.timer
+#
+# Fires op-ssh-ensure.service so the keys recover without a shell: after agent
+# restarts, reboots, transient `op` failures at boot, or sessions that never
+# start an interactive shell.
+
+[Unit]
+Description=Periodically ensure the 1Password-managed SSH keys are loaded (self-heal)
+Documentation=https://github.com/raphaelbahat/op-ssh
+
+[Timer]
+# Late enough that the network and the 1Password API are usually reachable at
+# boot, early enough that unattended work does not start keyless.
+OnBootSec=45s
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

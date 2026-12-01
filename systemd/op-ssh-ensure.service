@@ -1,0 +1,18 @@
+# ~/.config/systemd/user/op-ssh-ensure.service
+#
+# One-shot self-heal: make sure every key in references.toml is present in the
+# local ssh-agent. op-ssh-load is idempotent — a key already in the agent by
+# fingerprint is skipped with no 1Password call — so this is cheap to fire often.
+# Driven by op-ssh-ensure.timer.
+
+[Unit]
+Description=Ensure the 1Password-managed SSH keys are loaded in the local ssh-agent
+Documentation=https://github.com/raphaelbahat/op-ssh
+
+[Service]
+Type=oneshot
+Environment=SSH_AUTH_SOCK=%t/ssh-agent.socket
+# The user manager does not read your shell rc files; see ssh-agent.service for
+# how to add a drop-in when `op` is not in /usr/bin.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/op-ssh-load

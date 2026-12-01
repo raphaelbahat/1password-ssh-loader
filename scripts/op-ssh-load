@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# op-ssh-load — load SSH keys from 1Password into the local ssh-agent.
+#
+# Purpose
+#   Keep `git commit -S`, `git push` and `ssh <host>` working unattended on a
+#   headless machine, with no 1Password desktop app and no interactive prompt.
+#   Each key is read by a 1Password service account, piped straight into the
+#   agent's memory and never written to disk.
+#
+# Usage
+#   op-ssh-load              # quiet on the happy path (safe as a shell-start hook)
+#   op-ssh-load 2>&1         # run by hand to see the per-key log and the summary
+#
+# Environment
+#   SSH_AUTH_SOCK             required — the agent socket to load keys into
+#   OP_SSH_REFERENCES         optional — references file
+#                             (default: ~/.config/op-ssh/references.toml)
+#   OP_SERVICE_ACCOUNT_TOKEN  optional — when unset, read from OP_SA_TOKEN_FILE
+#   OP_SA_TOKEN_FILE          optional — service-account token file
+#                             (default: ~/.config/op/sa-token)
+#
+# Exit codes
+#   0 — every key is loaded, or was already in the agent
+#   1 — at least one key failed to load
+
+set -Eeuo pipefail
+
+readonly PROGRAM="${0##*/}"
+readonly REFERENCES="${OP_SSH_REFERENCES:-${HOME}/.config/op-ssh/references.toml}"
+readonly SA_TOKEN_FILE="${OP_SA_TOKEN_FILE:-${HOME}/.config/op/sa-token}"
+
+# ssh-agent.service runs this script from ExecStartPost, which can fire before
+# the agent has bound its socket, so wait for the socket instead of assuming it.
+readonly AGENT_WAIT_SECONDS=10
+readonly AGENT_WAIT_STEP=0.2
+
+log() { printf '[%s] %s\n' "${PROGRAM}" "$*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+
+# --- preflight ---------------------------------------------------------------
+
+[[ -r ${REFERENCES} ]] ||
+  die "references file is not readable: ${REFERENCES} — copy scripts/op-ssh-references.toml.example there and edit it"
+
+# `timeout` bounds `op read`, so a hung CLI cannot wedge a boot.
+for dependency in op ssh-add python3 timeout; do
+  command -v "${dependency}" >/dev/null 2>&1 ||
+    die "required command not found in PATH: ${dependency}"
+done
+
+# --- agent socket ------------------------------------------------------------
+
+wait_for_agent() {
+  local socket="${SSH_AUTH_SOCK:-}"
+  if [[ -z ${socket} ]]; then
+    die "SSH_AUTH_SOCK is unset — start ssh-agent.service (systemctl --user start ssh-agent)"
+  fi
+
+  local deadline=$((SECONDS + AGENT_WAIT_SECONDS))
+  while ((SECONDS < deadline)); do
+    if [[ -S ${socket} ]]; then
+      return 0
+    fi
+    sleep "${AGENT_WAIT_STEP}"
+  done
+  if [[ -S ${socket} ]]; then
+    return 0
+  fi
+  die "SSH_AUTH_SOCK=${socket} was not a live socket after ${AGENT_WAIT_SECONDS}s — is ssh-agent.service running?"
+}
+
+# --- service-account token ---------------------------------------------------
+
+bootstrap_token() {
+  if [[ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]]; then
+    return 0
+  fi
+  if [[ ! -r ${SA_TOKEN_FILE} ]]; then
+    die "OP_SERVICE_ACCOUNT_TOKEN is unset and ${SA_TOKEN_FILE} is not readable — write the service-account token there (chmod 600) or export the variable"
+  fi
+  OP_SERVICE_ACCOUNT_TOKEN="$(tr -d '\r\n' <"${SA_TOKEN_FILE}")"
+  if [[ -z ${OP_SERVICE_ACCOUNT_TOKEN} ]]; then
+    die "service-account token file is empty: ${SA_TOKEN_FILE}"
+  fi
+  export OP_SERVICE_ACCOUNT_TOKEN
+}
+
+# --- references file ---------------------------------------------------------
+#
+# tomllib (Python 3.11+) does the parsing. The refs are 1Password URLs that
+# contain spaces and ?query parameters, and hand-rolled TOML parsing would
+# mangle them. Output is TAB separated because the refs themselves contain
+# spaces: name<TAB>ref<TAB>fingerprint<TAB>ttl, with empty strings when a field
+# is absent.
+#
+# The Python heredoc is deliberately unindented: with <<'PYTHON' the terminator
+# and the body must start in column 0.
+
+read_references() {
+  python3 - "${REFERENCES}" <<'PYTHON'
+import sys
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    sys.exit("python3 is too old: the stdlib tomllib module needs Python 3.11+")
+
+path = sys.argv[1]
+try:
+    with open(path, "rb") as handle:
+        document = tomllib.load(handle)
+except tomllib.TOMLDecodeError as error:
+    sys.exit("%s: invalid TOML: %s" % (path, error))
+except OSError as error:
+    sys.exit("%s: cannot be read: %s" % (path, error))
+
+entries = document.get("keys", [])
+if not isinstance(entries, list):
+    sys.exit("%s: 'keys' must be an array of tables ([[keys]])" % path)
+
+for position, entry in enumerate(entries, start=1):
+    if not isinstance(entry, dict):
+        sys.exit("%s: keys[%d] must be a table" % (path, position))
+
+    fields = {}
+    for field in ("name", "ref", "fingerprint", "ttl"):
+        value = entry.get(field, "")
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            sys.exit("%s: keys[%d].%s must be a string" % (path, position, field))
+        if "\t" in value or "\n" in value or "\r" in value:
+            sys.exit("%s: keys[%d].%s must not contain tabs or line breaks" % (path, position, field))
+        fields[field] = value
+
+    for required in ("name", "ref"):
+        if not fields[required]:
+            sys.exit("%s: keys[%d].%s is required" % (path, position, required))
+
+    if not fields["ref"].startswith("op://"):
+        sys.exit("%s: keys[%d].ref must be an op:// URL" % (path, position))
+
+    sys.stdout.write("\t".join(fields[field] for field in ("name", "ref", "fingerprint", "ttl")) + "\n")
+PYTHON
+}
+
+# --- agent queries -----------------------------------------------------------
+
+# The agent's own listing is the source of truth. `ssh-add -l` exits 1 and
+# prints "The agent has no identities." when the agent is empty, so its exit
+# status must never decide anything — the text does.
+agent_listing() {
+  ssh-add -l 2>/dev/null || true
+}
+
+agent_has_fingerprint() {
+  local listing
+  listing="$(agent_listing)"
+  [[ -n ${listing} && ${listing} == *"$1"* ]]
+}
+
+agent_identity_count() {
+  local count
+  # Count identities, not lines: an empty agent prints a sentence, not an entry.
+  count="$(agent_listing | grep -cE '^[0-9]+ SHA' || true)"
+  printf '%s' "${count:-0}"
+}
+
+# --- main --------------------------------------------------------------------
+
+main() {
+  wait_for_agent
+  bootstrap_token
+
+  local rows
+  rows="$(read_references)" || die "could not read ${REFERENCES} — see the error above"
+
+  local total=0 loaded=0 skipped=0 failed=0
+  local row name ref fingerprint ttl rest key add_note
+  local -a add_args
+
+  if [[ -z ${rows} ]]; then
+    log "no [[keys]] entries in ${REFERENCES} — nothing to do"
+    log "loaded=0 skipped=0 failed=0 identities=$(agent_identity_count)"
+    return 0
+  fi
+
+  while IFS= read -r row; do
+    if [[ -z ${row} ]]; then
+      continue
+    fi
+
+    # Split the TSV by hand: IFS=$'\t' still treats TAB as IFS *whitespace*, so
+    # `read` collapses adjacent tabs and would lose an empty middle field.
+    rest="${row}"
+    name="${rest%%$'\t'*}"
+    rest="${rest#*$'\t'}"
+    ref="${rest%%$'\t'*}"
+    rest="${rest#*$'\t'}"
+    fingerprint="${rest%%$'\t'*}"
+    ttl="${rest#*$'\t'}"
+
+    total=$((total + 1))
+
+    # Happy path: the key is already in the agent, so do not touch 1Password at
+    # all. This is what keeps a shell-start hook cheap.
+    if [[ -n ${fingerprint} ]] && agent_has_fingerprint "${fingerprint}"; then
+      skipped=$((skipped + 1))
+      continue
+    fi
+
+    # Key material lives in this variable and in the pipe into `ssh-add -`. It
+    # is never written to a file, a temp file or a herestring on disk.
+    if ! key="$(timeout 30 op read "${ref}")"; then
+      log "${name}: op read failed"
+      failed=$((failed + 1))
+      continue
+    fi
+
+    add_args=()
+    if [[ -n ${ttl} ]]; then
+      add_args=(-t "${ttl}")
+    fi
+
+    if ! add_note="$(printf '%s\n' "${key}" | ssh-add "${add_args[@]}" - 2>&1)"; then
+      log "${name}: ssh-add failed — ${add_note:-no output}"
+      failed=$((failed + 1))
+      unset key add_note
+      continue
+    fi
+    unset key add_note
+
+    if [[ -n ${fingerprint} ]] && ! agent_has_fingerprint "${fingerprint}"; then
+      log "${name}: fingerprint mismatch — expected ${fingerprint}"
+      failed=$((failed + 1))
+      continue
+    fi
+
+    loaded=$((loaded + 1))
+  done <<<"${rows}"
+
+  log "loaded=${loaded} skipped=${skipped} failed=${failed} identities=$(agent_identity_count)"
+
+  if ((failed > 0)); then
+    log "ERROR: ${failed} of ${total} key(s) failed to load"
+    return 1
+  fi
+  return 0
+}
+
+main "$@"

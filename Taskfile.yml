@@ -1,0 +1,162 @@
+version: '3'
+
+# op-ssh — reproduce the "1Password -> local ssh-agent" setup on a new machine.
+#
+#   task doctor      # is this machine ready?
+#   task install     # copy the loader and the systemd units, create references.toml
+#   task load        # load the referenced keys now
+#   task status      # what the agent currently holds
+#   task uninstall   # remove the units and the loader
+#
+# Nothing in this repository is a secret: the service-account token and the
+# op:// refs are read at run time from ~/.config/op and ~/.config/op-ssh.
+# Paths are expanded by the shell ($HOME), not templated by Task, so these
+# commands behave the same when run from cron, systemd or a plain shell.
+
+tasks:
+  default:
+    desc: List the available tasks
+    cmds:
+      - task --list
+
+  doctor:
+    desc: Check the required tools, the service-account token and the references file
+    cmds:
+      - |
+        set -u
+        failures=0
+
+        report() {
+          case "$1" in
+            ok)   printf '  [ok]   %s\n' "$2" ;;
+            skip) printf '  [skip] %s\n' "$2" ;;
+            *)    printf '  [FAIL] %s\n' "$2"
+                  failures=$((failures + 1)) ;;
+          esac
+        }
+
+        require_tool() {
+          if command -v "$1" >/dev/null 2>&1; then
+            report ok "$1 on PATH ($(command -v "$1"))"
+          else
+            report fail "$1 is not on PATH"
+          fi
+        }
+
+        printf 'op-ssh doctor\n'
+
+        require_tool op
+        require_tool ssh-add
+        require_tool python3
+        require_tool task
+
+        token="$HOME/.config/op/sa-token"
+        if [ ! -e "$token" ]; then
+          report fail "token file $token not found — write the service-account token there"
+        elif [ ! -r "$token" ]; then
+          report fail "token file $token is not readable"
+        else
+          mode="$(stat -c '%a' "$token" 2>/dev/null || echo '?')"
+          if [ "$mode" = "600" ]; then
+            report ok "token file $token is mode 0600"
+          else
+            report fail "token file $token is mode $mode — run: chmod 600 $token"
+          fi
+        fi
+
+        references="$HOME/.config/op-ssh/references.toml"
+        parsed=0
+        if [ ! -f "$references" ]; then
+          report fail "references file $references not found — run 'task init'"
+        elif python3 -c 'import sys,tomllib; tomllib.load(open(sys.argv[1],"rb"))' "$references"; then
+          report ok "references file $references parses as TOML"
+          parsed=1
+        else
+          report fail "references file $references is not valid TOML"
+        fi
+
+        if [ "$parsed" = "1" ]; then
+          if python3 -c '
+        import sys, tomllib
+        document = tomllib.load(open(sys.argv[1], "rb"))
+        bad = [entry for entry in document.get("keys", []) if not (isinstance(entry.get("ref"), str) and entry["ref"].startswith("op://") and "ssh-format=openssh" in entry["ref"])]
+        for entry in bad:
+            print("  offending ref: %s" % entry.get("ref", "<missing>"), file=sys.stderr)
+        sys.exit(1 if bad else 0)
+        ' "$references"; then
+            report ok "every keys[].ref is an op:// URL with ssh-format=openssh"
+          else
+            report fail "at least one keys[].ref is not an op:// URL with ssh-format=openssh"
+          fi
+        else
+          report skip "every keys[].ref is an op:// URL with ssh-format=openssh"
+        fi
+
+        if [ "$failures" -gt 0 ]; then
+          printf '\n%d check(s) failed\n' "$failures"
+          exit 1
+        fi
+        printf '\nall checks passed\n'
+
+  init:
+    desc: Create ~/.config/op-ssh/references.toml from the example (no-op when it exists)
+    status:
+      - test -f "$HOME/.config/op-ssh/references.toml"
+    cmds:
+      - mkdir -p "$HOME/.config/op-ssh"
+      - cp scripts/op-ssh-references.toml.example "$HOME/.config/op-ssh/references.toml"
+      - chmod 644 "$HOME/.config/op-ssh/references.toml"
+      - |
+        printf 'created ~/.config/op-ssh/references.toml\n'
+        printf 'Edit it now — one [[keys]] table per identity, every ref ending in ?ssh-format=openssh\n'
+
+  install:
+    desc: Install the loader and the systemd units, and create the references file
+    cmds:
+      - task: init
+      - mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"
+      - install -m 0755 scripts/op-ssh-load "$HOME/.local/bin/op-ssh-load"
+      - install -m 0644 systemd/ssh-agent.service systemd/op-ssh-ensure.service systemd/op-ssh-ensure.timer "$HOME/.config/systemd/user/"
+      - systemctl --user daemon-reload
+      - |
+        printf 'installed ~/.local/bin/op-ssh-load and three units in ~/.config/systemd/user\n'
+        printf 'Next — systemctl --user enable --now ssh-agent.service op-ssh-ensure.timer\n'
+
+  load:
+    desc: Load every referenced key into the agent now, in the foreground
+    preconditions:
+      - sh: test -x "$HOME/.local/bin/op-ssh-load"
+        msg: "op-ssh-load is not installed — run 'task install' first"
+    cmds:
+      - 'SSH_AUTH_SOCK="${SSH_AUTH_SOCK:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-agent.socket}" exec "$HOME/.local/bin/op-ssh-load"'
+
+  status:
+    desc: Show the agent and timer state, and the identities the agent currently holds
+    cmds:
+      - systemctl --user --no-pager status ssh-agent.service op-ssh-ensure.timer || true
+      - 'SSH_AUTH_SOCK="${SSH_AUTH_SOCK:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-agent.socket}" ssh-add -l || true'
+
+  uninstall:
+    desc: Stop and remove the units and the loader (keeps references.toml and the token)
+    cmds:
+      - |
+        set -u
+        systemctl --user disable --now op-ssh-ensure.timer 2>/dev/null || true
+        for unit in op-ssh-ensure.timer op-ssh-ensure.service ssh-agent.service; do
+          target="$HOME/.config/systemd/user/$unit"
+          if [ -e "$target" ]; then
+            rm -f "$target"
+            printf 'removed %s\n' "$target"
+          else
+            printf 'already absent %s\n' "$target"
+          fi
+        done
+        loader="$HOME/.local/bin/op-ssh-load"
+        if [ -e "$loader" ]; then
+          rm -f "$loader"
+          printf 'removed %s\n' "$loader"
+        else
+          printf 'already absent %s\n' "$loader"
+        fi
+        systemctl --user daemon-reload
+        printf '\nkept %s\nkept %s\n' "$HOME/.config/op-ssh/references.toml" "$HOME/.config/op/sa-token"
