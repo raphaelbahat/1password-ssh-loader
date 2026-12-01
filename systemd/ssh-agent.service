@@ -9,7 +9,7 @@
 
 [Unit]
 Description=OpenSSH agent (local; keys loaded from 1Password)
-Documentation=man:ssh-agent(1) https://github.com/raphaelbahat/op-ssh
+Documentation=man:ssh-agent(1) https://github.com/raphaelbahat/1password-ssh-loader
 
 [Service]
 Type=simple

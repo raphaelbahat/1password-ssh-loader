@@ -6,7 +6,7 @@
 
 [Unit]
 Description=Periodically ensure the 1Password-managed SSH keys are loaded (self-heal)
-Documentation=https://github.com/raphaelbahat/op-ssh
+Documentation=https://github.com/raphaelbahat/1password-ssh-loader
 
 [Timer]
 # Late enough that the network and the 1Password API are usually reachable at

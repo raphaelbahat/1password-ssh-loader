@@ -7,7 +7,7 @@
 
 [Unit]
 Description=Ensure the 1Password-managed SSH keys are loaded in the local ssh-agent
-Documentation=https://github.com/raphaelbahat/op-ssh
+Documentation=https://github.com/raphaelbahat/1password-ssh-loader
 
 [Service]
 Type=oneshot

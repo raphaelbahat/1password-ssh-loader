@@ -63,8 +63,8 @@ The loader also:
 ## Install
 
 ```sh
-git clone git@github.com:raphaelbahat/op-ssh.git
-cd op-ssh
+git clone git@github.com:raphaelbahat/1password-ssh-loader.git
+cd 1password-ssh-loader
 
 task doctor        # see what is missing before you start
 task install       # copies the loader + units, daemon-reloads, and runs task init
