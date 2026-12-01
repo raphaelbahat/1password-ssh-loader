@@ -126,8 +126,8 @@ clobbers your key list.
 ```toml
 [[keys]]
 name = "github"
-ref = "op://Development/GitHub Key/private key?ssh-format=openssh"
-fingerprint = "SHA256:ZDpO1Tjel2QJcmewlLzZfRKVrKJYz7n+JkdIDiyu8QY"
+ref = "op://Vault/github/private key?ssh-format=openssh"
+fingerprint = "SHA256:replace-with-your-key-fingerprint"
 ttl = "12h"   # optional
 
 [[keys]]
