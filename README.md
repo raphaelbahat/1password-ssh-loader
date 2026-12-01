@@ -1,4 +1,4 @@
-# op-ssh
+# 1password-ssh-loader
 
 Load SSH keys from **1Password** into a **local `ssh-agent`** on a machine with no
 desktop app, no graphical session, and nobody sitting in front of it.
@@ -6,14 +6,13 @@ desktop app, no graphical session, and nobody sitting in front of it.
 One loader script, a references file that says which keys you want, three
 systemd units, and a Taskfile that reproduces the whole setup on a new box.
 
-```
-~/.config/op-ssh/references.toml     which keys, by op:// reference
-~/.config/op/sa-token                service-account token, mode 0600
-~/.local/bin/op-ssh-load             the loader
-~/.config/systemd/user/
-  ssh-agent.service                  the agent; refilled on every (re)start
-  op-ssh-ensure.timer                self-heal: 45s after boot, then every 5 minutes
-```
+| Path | Purpose |
+| --- | --- |
+| `~/.config/op-ssh/references.toml` | the keys to load, as `op://` references |
+| `~/.config/op/sa-token` | service-account token, mode `0600` |
+| `~/.local/bin/op-ssh-load` | the loader |
+| `~/.config/systemd/user/ssh-agent.service` | the agent; refilled on every (re)start |
+| `~/.config/systemd/user/op-ssh-ensure.timer` | self-heal: 45 s after boot, then every 5 minutes |
 
 ## Why this exists
 
