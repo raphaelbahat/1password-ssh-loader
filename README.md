@@ -57,6 +57,22 @@ The loader also:
 - `bash` 4.4+, `python3` **3.11+** (stdlib `tomllib`), `openssh-client`, `coreutils`
 - The 1Password CLI (`op`) 2.x, and a service account that can read the vault
   items you reference
+- `op` must be reachable from the systemd **user manager's** PATH: the units set
+  no `PATH` of their own, because a unit-level `PATH` would *replace* the
+  manager's rather than extend it. On most machines it already is — `op`
+  installs into `/usr/bin` or `/usr/local/bin`. If yours lives under Homebrew,
+  add `~/.config/environment.d/999-path.conf`:
+
+  ```ini
+  PATH=/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:$PATH
+  ```
+
+  then `systemctl --user daemon-reexec`. The odd-looking number matters:
+  `environment.d` files are ordered by filename across *all* directories, the
+  lexicographically latest name winning, so a `10-path.conf` would silently lose
+  to Ubuntu's own `99-environment.conf` and `990-snapd.conf`, both of which
+  assign `PATH`. This is optional and machine-specific: a VPS install needs
+  nothing.
 - On a server that boots without a login: `loginctl enable-linger "$USER"`, or the
   user manager — and therefore the timer — will not run until you log in
 

@@ -15,14 +15,6 @@ Documentation=man:ssh-agent(1) https://github.com/raphaelbahat/1password-ssh-loa
 Type=simple
 UMask=0077
 
-# The systemd user manager does not read your shell rc files, so PATH is set
-# explicitly. Ubuntu's 1Password CLI installs to /usr/bin. If `op` lives
-# somewhere else (Homebrew, ~/.local/bin, asdf, ...), add a drop-in instead of
-# editing this file:
-#   ~/.config/systemd/user/ssh-agent.service.d/path.conf
-#   [Service]
-#   Environment=PATH=%h/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=SSH_AUTH_SOCK=%t/ssh-agent.socket
 
 # A stale socket from a killed agent would make ssh-agent fail to bind.

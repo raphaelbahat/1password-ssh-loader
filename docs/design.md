@@ -182,9 +182,29 @@ Observed while verifying the loader:
   point, so `ssh-agent.service` refills on start and `op-ssh-ensure.timer`
   retries afterwards. If the vault is unreachable at boot, work that needs a key
   fails until it is reachable — but nothing is silently wrong.
-- **`op` must be on PATH for the systemd user manager**, which does not read
-  shell rc files. The units set `PATH` explicitly and document the drop-in for
-  setups where `op` is not in `/usr/bin`.
+- **`op` must be on the PATH the systemd user manager exports.** The units set
+  none of their own on purpose: a unit-level `Environment=PATH=` *replaces* the
+  manager's PATH rather than extending it, which is how a working setup becomes
+  "op not found" after an agent restart. The manager's PATH comes from
+  `environment.d(5)`, whose files are sorted **by filename, lexicographically,
+  across all directories** — the lexicographically latest name wins, whichever
+  directory it sits in. A user drop-in therefore takes effect only if it sorts
+  *after* the distribution's own files: Ubuntu assigns `PATH` in
+  `99-environment.conf` and `990-snapd.conf`, so the obvious
+  `~/.config/environment.d/10-path.conf` loses to both, silently (under
+  `SYSTEMD_LOG_LEVEL=debug` the generator shows the override, and
+  `systemctl --user show-environment` shows the winner). Name it last, and
+  extend rather than replace:
+
+  ```ini
+  # ~/.config/environment.d/999-path.conf
+  PATH=/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:$PATH
+  ```
+
+  `$PATH` there expands from the manager's existing PATH, and
+  `systemctl --user daemon-reexec` is what re-runs the generator. Where `op`
+  already installs into `/usr/bin` or `/usr/local/bin` — the usual headless VPS
+  — no such file is needed at all.
 - **A fingerprint is optional but recommended.** Without one the loader cannot
   tell "already loaded" from "not loaded", so it re-fetches the key on every
   run; correctness is unaffected, cost is not.

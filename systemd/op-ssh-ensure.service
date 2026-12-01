@@ -12,7 +12,4 @@ Documentation=https://github.com/raphaelbahat/1password-ssh-loader
 [Service]
 Type=oneshot
 Environment=SSH_AUTH_SOCK=%t/ssh-agent.socket
-# The user manager does not read your shell rc files; see ssh-agent.service for
-# how to add a drop-in when `op` is not in /usr/bin.
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/op-ssh-load
